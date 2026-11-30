@@ -338,20 +338,19 @@ static void toggleAgyGroupBy(pid_t pid) {
   });
 }
 
+static BOOL isRunning(NSString *bundle) { return [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].count > 0; }
 static void bringFront(NSString *bundle) {
-  // Running: the Accessibility API's "frontmost" (what System Events does; a background agent's own activate request, and `open`, are
-  // not always honoured). Not running: `open -b` launches it.
-  NSArray *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle];
-  if (running.count) {
-    NSRunningApplication *a = running.firstObject;
-    AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
-    AXError e = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
-    CFRelease(app);
-    if ([bundle isEqualToString:@"com.google.antigravity"]) warmAgyAX(a.processIdentifier);
-    if (a.hidden) [a unhide];
-    if (e == kAXErrorSuccess) return;
-    logf_("switch: accessibility refused (%d), using open", (int)e);
-  }
+  // The Accessibility API's "frontmost" (what System Events does; a background agent's own activate request, and `open`, are not always
+  // honoured). An app that is not running is never launched.
+  NSRunningApplication *a = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundle].firstObject;
+  if (!a) return;
+  AXUIElementRef app = AXUIElementCreateApplication(a.processIdentifier);
+  AXError e = AXUIElementSetAttributeValue(app, kAXFrontmostAttribute, kCFBooleanTrue);
+  CFRelease(app);
+  if ([bundle isEqualToString:@"com.google.antigravity"]) warmAgyAX(a.processIdentifier);
+  if (a.hidden) [a unhide];
+  if (e == kAXErrorSuccess) return;
+  logf_("switch: accessibility refused (%d), using open", (int)e);
   NSTask *t = [NSTask new];
   t.executableURL = [NSURL fileURLWithPath:@"/usr/bin/open"];
   t.arguments = @[@"-b", bundle];
@@ -417,8 +416,9 @@ static CGEventRef onKey(CGEventTapProxy proxy, CGEventType type, CGEventRef even
     NSString *front = frontBundle();
     // ⌘ Esc does the same, but only while one of the two is in front (elsewhere Esc keeps its own meaning).
     if (code == 53 && !([front isEqualToString:swA] || [front isEqualToString:swB])) return event;
-    if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return NULL;
     NSString *to = [front isEqualToString:swA] ? swB : swA;
+    if (!isRunning(to)) return event;   // closed: nothing to switch to, the key keeps its own meaning
+    if (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return NULL;
     dispatch_async(dispatch_get_main_queue(), ^{ @autoreleasepool { bringFront(to); } });
     logf_("cmd+` : %s -> %s", front.UTF8String ?: "?", to.UTF8String);
     return NULL;
