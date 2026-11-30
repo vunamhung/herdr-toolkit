@@ -1,6 +1,6 @@
 # Third-party notices
 
-`LICENSE` (MIT) covers the original work in this repository: `mods/vnh-command`, `vnh-git-menu`, `vnh-markdown`, `vnh-sessions`, `vnh-weather`, `vnh-worktree-sync`, `lib/`, `status/`, `themes/`, `karabiner/`, `gestures/`, `keys/`, `tests/`, the install scripts, `RECIPE.md` and this documentation.
+`LICENSE` (MIT) covers the original work in this repository: `mods/vnh-command`, `vnh-git-menu`, `vnh-markdown`, `vnh-sessions`, `vnh-weather`, `vnh-worktree-sync`, `lib/`, `status/`, `themes/`, `gestures/`, `keys/`, `tests/`, the install scripts, `RECIPE.md` and this documentation.
 
 Everything below is derived from other projects. Those files stay under their original license, which is reproduced further down; the changes are this repository's. Modified source files start with a comment saying what they were derived from, and each `.patch` starts with a line naming the mod it changes.
 

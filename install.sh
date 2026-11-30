@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 # Install the herdr-toolkit customizations. Existing files are backed up first: under the Herdr home to
-# .backups/<timestamp>/<path>, elsewhere (~/.claude/statusline.sh, karabiner…) as <file>.bak-<timestamp>.
+# .backups/<timestamp>/<path>, elsewhere (~/.claude/statusline.sh…) as <file>.bak-<timestamp>.
 #
 #   ./install.sh            mods + Claude Code status line script
 #   ./install.sh --layout   also install layouts/VNH.json (and its picture) and switch Herdr to it
-#   ./install.sh --karabiner  also add the Cmd+` -> Herdr rule to Karabiner-Elements
 #   ./install.sh --orca     also install the Herdr theme "orca" (Claude Code's custom:orca palette) and set agy's
 #                            colorScheme to terminal, so Claude, agy and Codex share one palette
 #   ./install.sh --gestures  also build gestures/HerdrPad.m and PadActions.m and run them as LaunchAgents
 #                            (HerdrPad, only in Herdr: pinch = git pull / push, sideways two-finger scroll = tab switcher;
 #                            PadActions: four-finger swipes / tap = cmd-W, cmd-T, cmd-shift-T; edge slides = volume, brightness)
-# Options can be combined: ./install.sh --layout --karabiner --gestures --orca
+# Options can be combined: ./install.sh --layout --gestures --orca
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -124,22 +123,6 @@ fi
 
 if want --orca; then
   sh "$ROOT/themes/install.sh"
-fi
-
-if want --karabiner; then
-  echo "karabiner: Cmd+\` activates Herdr"
-  KB="$HOME/.config/karabiner/karabiner.json"
-  if [ ! -f "$KB" ]; then
-    echo "  skipped: $KB not found (install Karabiner-Elements and open it once)"
-  else
-    backup "$KB"
-    # Replace a rule with the same description in the selected profile, else prepend it.
-    jq --slurpfile src "$ROOT/karabiner/herdr-hotkey.json" '
-      ($src[0].rules) as $new | ($new | map(.description)) as $names
-      | .profiles |= map(if .selected then
-          .complex_modifications.rules = ($new + ((.complex_modifications.rules // []) | map(select(.description as $d | $names | index($d) | not))))
-        else . end)' "$KB" > "$KB.tmp" && mv "$KB.tmp" "$KB"
-  fi
 fi
 
 if want --gestures; then
