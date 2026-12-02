@@ -256,9 +256,8 @@ export default class Agents extends View {
   }
 
   // VNH: a Claude Code sub-agent (its Agent tool) has no tab of its own: show its parent, then open it in Claude's own list.
-  // Claude's order of that list is not the order of `records`, so each row is tried (↓ to enter the list on "main", then one
-  // key per step, Enter to view) until the title on the prompt's top line is this sub-agent's. Keys go only when the prompt is
-  // empty (or only names the selected sub-agent), never into something you are typing.
+  // ↓ enters the list on "main", one key per row, Enter views it. Keys go only when the prompt is empty (or only names the
+  // selected sub-agent), never into something you are typing.
   async openRecord(k) {
     run("pane.focus", { terminal: k.parent });
     if (!k.address.startsWith("rec:")) return;
@@ -271,16 +270,14 @@ export default class Agents extends View {
     if (!picking && (rule < 0 || typed === undefined || (typed && !typed.startsWith("Message @")))) return;
     let sel = 0;
     if (picking) sel = Math.max(0, lines.slice(lines.findIndex((l) => l.includes("↑/↓ to select")) + 1).filter((l) => /^\s*[❯◯⏺•○]/.test(l)).findIndex((l) => l.startsWith("❯")));
-    else await hc(["keys", k.parent, "down"]).catch(() => {});
-    const n = Object.keys(terminals().find((t) => t.address === k.parent)?.records ?? {}).length;
-    for (let q = 1; q <= n; q++) {
-      await hc(["keys", k.parent, ...Array(Math.abs(q - sel)).fill(q > sel ? "down" : "up"), "enter"]).catch(() => {});
-      sel = q;
-      await exec("sleep", ["0.5"]).catch(() => {});
-      const now = await read();
-      const top = now[topRule(now)] ?? "";
-      if (top.includes(k.name.slice(0, 16))) return;
-    }
+    else { await hc(["keys", k.parent, "down"]).catch(() => {}); }
+    // Row n of Claude's list is the n-th sub-agent launched: the birth time of each one's transcript (named by its record id) gives that order.
+    const ids = Object.keys(terminals().find((t) => t.address === k.parent)?.records ?? {});
+    const out = await exec("sh", ["-c", 'T=$1; shift; S=$(sed -n \'s/.*"session": *"\\([^"]*\\)".*/\\1/p\' "$HOME/.cache/herdr-status/$T.json"); for i; do stat -f "%B $i" "$HOME"/.claude/projects/*/"$S"/subagents/agent-"$i".jsonl 2>/dev/null; done', "x", k.parent, ...ids]).catch(() => null);
+    const born = String(out?.stdout ?? "").trim().split("\n").filter(Boolean).map((l) => l.split(" ")).sort((x, y) => x[0] - y[0]).map((x) => x[1]);
+    const at = born.indexOf(k.record.id);
+    const row = (at >= 0 && born.length === ids.length ? at : k.record.idx) + 1;
+    await hc(["keys", k.parent, ...Array(Math.abs(row - sel)).fill(row > sel ? "down" : "up"), "enter"]).catch(() => {});
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
