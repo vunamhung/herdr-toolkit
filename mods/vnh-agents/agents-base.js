@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, window, layout, notify } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, window, layout, notify, hc } from "herdr";
 import { trackRuns } from "./ledger.js";
 import { AUTO_MS, autoOn, setAuto, sleepers, sleepAgent, wake, dismiss, prune, isWoken, wokeAt, fresh, repairSpaces, statusOf } from "./sleep.js";
 
@@ -249,10 +249,22 @@ export default class Agents extends View {
         name: s.label ? `${s.name}: ${s.label}` : s.name, program: t.program, record: { id: String(i), ...s },
       })));
     return agyKids.concat(all.filter((t) => t.state === "live" && t.records).flatMap((t) =>
-      Object.entries(t.records).map(([id, r]) => ({
+      Object.entries(t.records).map(([id, r], idx) => ({
         address: `rec:${t.address}:${id}`, parent: t.address, state: "live", status: r.state || "working",
-        name: r.title || id, program: t.program, record: { id, ...r },
+        name: r.title || id, program: t.program, record: { id, idx, ...r },
       }))));
+  }
+
+  // VNH: a Claude Code sub-agent (its Agent tool) has no tab of its own: show its parent, then open it in Claude's own list
+  // (↓ enters the list on "main", one more ↓ per sub-agent above it, Enter views it; Esc there returns).
+  // Keys go only when the prompt is empty (or just names the selected sub-agent): never into something you are typing.
+  async openRecord(k) {
+    run("pane.focus", { terminal: k.parent });
+    if (!k.address.startsWith("rec:")) return;
+    const r = await hc(["read", k.parent]).catch(() => null);
+    const prompt = String(r?.stdout ?? "").split("\n").reverse().find((l) => l.startsWith("❯ "));
+    if (prompt === undefined || (prompt.slice(2).trim() && !prompt.slice(2).startsWith("Message @"))) return;
+    hc(["keys", k.parent, ...Array(k.record.idx + 2).fill("down"), "enter"]).catch(() => {});
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
@@ -285,7 +297,7 @@ export default class Agents extends View {
       .text_size(12.5)
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
-      .on_click(() => (k.record ? run("pane.focus", { terminal: k.parent }) : this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
+      .on_click(() => (k.record ? this.openRecord(k) : this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : this.peek(k.address)))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", el => el.border_b(1.5).rounded_bl(6))))
