@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, window, layout, notify, hc } from "herdr";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, window, layout, notify, hc, exec } from "herdr";
 import { trackRuns } from "./ledger.js";
 import { AUTO_MS, autoOn, setAuto, sleepers, sleepAgent, wake, dismiss, prune, isWoken, wokeAt, fresh, repairSpaces, statusOf } from "./sleep.js";
 
@@ -255,16 +255,32 @@ export default class Agents extends View {
       }))));
   }
 
-  // VNH: a Claude Code sub-agent (its Agent tool) has no tab of its own: show its parent, then open it in Claude's own list
-  // (↓ enters the list on "main", one more ↓ per sub-agent above it, Enter views it; Esc there returns).
-  // Keys go only when the prompt is empty (or just names the selected sub-agent): never into something you are typing.
+  // VNH: a Claude Code sub-agent (its Agent tool) has no tab of its own: show its parent, then open it in Claude's own list.
+  // Claude's order of that list is not the order of `records`, so each row is tried (↓ to enter the list on "main", then one
+  // key per step, Enter to view) until the title on the prompt's top line is this sub-agent's. Keys go only when the prompt is
+  // empty (or only names the selected sub-agent), never into something you are typing.
   async openRecord(k) {
     run("pane.focus", { terminal: k.parent });
     if (!k.address.startsWith("rec:")) return;
-    const r = await hc(["read", k.parent]).catch(() => null);
-    const prompt = String(r?.stdout ?? "").split("\n").reverse().find((l) => l.startsWith("❯ "));
-    if (prompt === undefined || (prompt.slice(2).trim() && !prompt.slice(2).startsWith("Message @"))) return;
-    hc(["keys", k.parent, ...Array(k.record.idx + 2).fill("down"), "enter"]).catch(() => {});
+    const read = async () => String((await hc(["read", k.parent]).catch(() => null))?.stdout ?? "").split("\n");
+    const lines = await read();
+    const topRule = (ls) => { const r = ls.flatMap((l, i) => (l.startsWith("──") ? [i] : [])); return r[r.length - 2] ?? -1; };   // the rule above the prompt box
+    const rule = topRule(lines);
+    const picking = lines.some((l) => l.includes("↑/↓ to select"));
+    const typed = lines[rule + 1]?.startsWith("❯") ? lines[rule + 1].slice(1).trim() : undefined;   // Claude draws "❯" and a no-break space
+    if (!picking && (rule < 0 || typed === undefined || (typed && !typed.startsWith("Message @")))) return;
+    let sel = 0;
+    if (picking) sel = Math.max(0, lines.slice(lines.findIndex((l) => l.includes("↑/↓ to select")) + 1).filter((l) => /^\s*[❯◯⏺•○]/.test(l)).findIndex((l) => l.startsWith("❯")));
+    else await hc(["keys", k.parent, "down"]).catch(() => {});
+    const n = Object.keys(terminals().find((t) => t.address === k.parent)?.records ?? {}).length;
+    for (let q = 1; q <= n; q++) {
+      await hc(["keys", k.parent, ...Array(Math.abs(q - sel)).fill(q > sel ? "down" : "up"), "enter"]).catch(() => {});
+      sel = q;
+      await exec("sleep", ["0.5"]).catch(() => {});
+      const now = await read();
+      const top = now[topRule(now)] ?? "";
+      if (top.includes(k.name.slice(0, 16))) return;
+    }
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
