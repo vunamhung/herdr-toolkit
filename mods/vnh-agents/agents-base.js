@@ -255,22 +255,39 @@ export default class Agents extends View {
       }))));
   }
 
-  // VNH: a Claude Code sub-agent (its Agent tool) has no tab of its own: show its parent, then open it in Claude's own list.
-  // ↓ enters the list on "main", one key per row, Enter views it. Keys go only when the prompt is empty (or only names the
-  // selected sub-agent), never into something you are typing.
+  // VNH: Claude Code's list of its own sub-agents (↓ under an empty prompt) is driven by keys: ↓ enters it on "main", one key per
+  // row, Enter views the row. Keys go only when the prompt is empty (or only names the viewed sub-agent), never into text being typed.
+  async screen(addr) {
+    const lines = String((await hc(["read", addr]).catch(() => null))?.stdout ?? "").split("\n");
+    const rules = lines.flatMap((l, i) => (l.startsWith("──") ? [i] : []));
+    const above = rules[rules.length - 2] ?? -1;   // the rule above the prompt box
+    const at = lines.findIndex((l) => l.includes("↑/↓ to select"));
+    return {
+      picking: at >= 0,
+      typed: lines[above + 1]?.startsWith("❯") ? lines[above + 1].slice(1).trim() : undefined,   // "❯" and a no-break space
+      sel: at < 0 ? 0 : Math.max(0, lines.slice(at + 1).filter((l) => /^\s*[❯◯⏺•○]/.test(l)).findIndex((l) => l.startsWith("❯"))),
+    };
+  }
+  async pick(addr) {   // into that list (on "main" or where it is), or false when keys would land in typing
+    const s = await this.screen(addr);
+    if (!s.picking && (s.typed === undefined || (s.typed && !s.typed.startsWith("Message @")))) return false;
+    if (!s.picking) await hc(["keys", addr, "down"]).catch(() => {});
+    return s;
+  }
+  // The main session's row: back from a viewed sub-agent to "main".
+  async openMain(a) {
+    run("pane.focus", { pane: a.pane });
+    if (!Object.keys(terminals().find((t) => t.address === a.address)?.records ?? {}).length) return;
+    const s = await this.screen(a.address);
+    if (!s.picking && !s.typed?.startsWith("Message @")) return;   // already on main
+    await hc(["keys", a.address, ...(s.picking ? Array(s.sel).fill("up") : ["down"]), "enter"]).catch(() => {});
+  }
   async openRecord(k) {
     run("pane.focus", { terminal: k.parent });
     if (!k.address.startsWith("rec:")) return;
-    const read = async () => String((await hc(["read", k.parent]).catch(() => null))?.stdout ?? "").split("\n");
-    const lines = await read();
-    const topRule = (ls) => { const r = ls.flatMap((l, i) => (l.startsWith("──") ? [i] : [])); return r[r.length - 2] ?? -1; };   // the rule above the prompt box
-    const rule = topRule(lines);
-    const picking = lines.some((l) => l.includes("↑/↓ to select"));
-    const typed = lines[rule + 1]?.startsWith("❯") ? lines[rule + 1].slice(1).trim() : undefined;   // Claude draws "❯" and a no-break space
-    if (!picking && (rule < 0 || typed === undefined || (typed && !typed.startsWith("Message @")))) return;
-    let sel = 0;
-    if (picking) sel = Math.max(0, lines.slice(lines.findIndex((l) => l.includes("↑/↓ to select")) + 1).filter((l) => /^\s*[❯◯⏺•○]/.test(l)).findIndex((l) => l.startsWith("❯")));
-    else { await hc(["keys", k.parent, "down"]).catch(() => {}); }
+    const s = await this.pick(k.parent);
+    if (!s) return;
+    const sel = s.sel;
     // Row n of Claude's list is the n-th sub-agent launched: the birth time of each one's transcript (named by its record id) gives that order.
     const ids = Object.keys(terminals().find((t) => t.address === k.parent)?.records ?? {});
     const out = await exec("sh", ["-c", 'T=$1; shift; S=$(sed -n \'s/.*"session": *"\\([^"]*\\)".*/\\1/p\' "$HOME/.cache/herdr-status/$T.json"); for i; do stat -f "%B $i" "$HOME"/.claude/projects/*/"$S"/subagents/agent-"$i".jsonl 2>/dev/null; done', "x", k.parent, ...ids]).catch(() => null);
@@ -449,7 +466,7 @@ export default class Agents extends View {
           .items_center()
           .gap(4)
           .hover((s) => s.bg(t.hover))
-          .on_click(() => run("pane.focus", { pane: a.pane }))
+          .on_click(() => this.openMain(a))
           .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(t.muted).child(String(i + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
@@ -517,7 +534,7 @@ export default class Agents extends View {
           else if (this.hovered === a.address) this.hovered = null;
           cx.notify();
         })
-        .on_click(() => run("pane.focus", { pane: a.pane }))
+        .on_click(() => this.openMain(a))
         .when(Boolean(pic), el => el.child(div().id(`agent-fold-${a.address}`)
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();

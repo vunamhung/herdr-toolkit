@@ -13,7 +13,7 @@
 import Agents from "./agents-base.js";
 import { sleepers, wake, dismiss } from "./sleep.js";
 import { selectInput } from "./selectinput.js";
-import { closeOverlay, nextCommand, openOverlay, run, terminals } from "herdr";
+import { agents, closeOverlay, nextCommand, openOverlay, run, terminals } from "herdr";
 
 let shown = null; // the chat dialog this list opened last
 
@@ -31,13 +31,14 @@ export function openChatPeek(addr) {
 export default class ChatAgents extends Agents {
   init(p, cx) {
     super.init(p, cx);
-    // `vnh-agents.peek:<address>`: what a sub-agent row's click runs (this.peek), for E2E and keys; `rec:<terminal>:<n>` is the click on the n-th Claude sub-agent of that terminal.
+    // `vnh-agents.peek:<address>`: what a sub-agent row's click runs (this.peek), for E2E and keys; `rec:<terminal>:<n>` is the click on the n-th Claude sub-agent of that terminal, `main:<terminal>` the click on its main row.
     // `chat-agents.menu:<address>`: the right-click menu (chat-menu) for that terminal, as a right-click opens it.
     cx.spawn(async (cx) => {
       for (;;) {
         try {
           const c = String((await nextCommand()) ?? "");
           if (c.startsWith("peek:")) this.peek(c.slice(5));
+          else if (c.startsWith("main:")) { const a = agents().find((x) => x.address === c.slice(5)); if (a) this.openMain(a); }
           else if (c.startsWith("rec:")) { const [par, i] = c.slice(4).split(":"); const k = this.recordKids(terminals()).find((x) => x.parent === par && x.record.idx === +i); if (k) this.openRecord(k); }
           else if (c.startsWith("forget:")) { const r = sleepers().find((x) => x.terminal === c.slice(7)); if (r) dismiss(r, cx).catch(() => {}); }
           else if (c.startsWith("wake:")) { const r = sleepers().find((x) => x.terminal === c.slice(5)); if (r) wake(r, cx).catch(() => {}); }
