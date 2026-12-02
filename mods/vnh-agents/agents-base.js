@@ -113,6 +113,8 @@ export default class Agents extends View {
     this.agySubs = new Map();
     this.readingSubs = false;
     cx.timer.every(2000, (cx) => this.readAgySubs(cx));
+    this.viewing = ""; // title of the Claude sub-agent shown in the focused terminal
+    cx.timer.every(1500, (cx) => this.readViewing(cx));
     this.skipUntil = new Map(); // agents that couldn't be put to sleep (nothing said yet...): not tried again for a while
     this.touched = new Map(); this.bootAt = Date.now();
     cx.timer.every(15000, (cx) => this.autoSleep(cx));
@@ -120,6 +122,14 @@ export default class Agents extends View {
   }
 
   breath(from, to) { this.anim = true; return Math.floor(Date.now() / 500) % 2 ? from : to; }
+
+  // Which Claude sub-agent the focused terminal is showing (read off the screen), so its row can light up. Only for a terminal that has some.
+  async readViewing(cx) {
+    const term = window()?.active ? focused()?.terminal : null;
+    const some = term && Object.keys(terminals().find((t) => t.address === term)?.records ?? {}).length;
+    const next = some ? `${term} ${(await this.screen(term)).title}` : "";
+    if (next !== this.viewing) { this.viewing = next; cx.notify(); }
+  }
 
   async readAgySubs(cx) {
     if (this.readingSubs) return;
@@ -263,6 +273,7 @@ export default class Agents extends View {
     const above = rules[rules.length - 2] ?? -1;   // the rule above the prompt box
     const at = lines.findIndex((l) => l.includes("↑/↓ to select"));
     return {
+      title: (lines[above] ?? "").replace(/[─\s]+/g, " ").trim(),   // the sub-agent being viewed names itself on that rule
       picking: at >= 0,
       typed: lines[above + 1]?.startsWith("❯") ? lines[above + 1].slice(1).trim() : undefined,   // "❯" and a no-break space
       sel: at < 0 ? 0 : Math.max(0, lines.slice(at + 1).filter((l) => /^\s*[❯◯⏺•○]/.test(l)).findIndex((l) => l.startsWith("❯"))),
@@ -314,7 +325,7 @@ export default class Agents extends View {
   subRow(t, s, shown, compact) {
     const k = s.t;
     const st = kidStatus(k, this.listed);
-    const on = k.address === shown;
+    const on = k.address === shown || (k.record && this.viewing.startsWith(`${k.parent} `) && this.viewing.length > k.parent.length + 1 && this.viewing.includes(k.name.slice(0, 16)));
     return h_flex()
       .id(`sub-${k.address}`)
       .pl(12)
