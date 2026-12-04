@@ -11,7 +11,7 @@ import { spaces, agents, panes, theme, window, home, readTextFile, exec, checkin
 // the patched chat mod publishes the same fields in shared "vnh.chat" under its tab id instead.
 const STATUS_DIR = "/.cache/herdr-status";
 
-const PRICE_MS = 120000;
+const PRICE_MS = 300000;
 const PRICES = [{ id: "bitcoin", label: "BTC" }, { id: "ethereum", label: "ETH" }, { id: "tether-gold", label: "Gold" }];
 const PRICE_URL = `https://api.coingecko.com/api/v3/simple/price?ids=${PRICES.map((c) => c.id).join(",")}&vs_currencies=usd&include_24hr_change=true`;
 
@@ -148,7 +148,7 @@ export default class ClaudeLimitsStatus extends View {
     // Git: re-read at once when the shown folder changes, else every 6 s.
     this.refreshGit(cx);
     cx.timer.every(1500, (cx) => { this.followFocus(cx); this.refreshGit(cx); });
-    // Prices: at once, then every 2 min while the window is active (none while it's in the background).
+    // Prices: at once, then every 5 min while the window is active (none while it's in the background).
     this.refreshPrices(cx);
     cx.timer.every(PRICE_MS, (cx) => this.refreshPrices(cx));
   }
