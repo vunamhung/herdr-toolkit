@@ -7,7 +7,7 @@ import { h_flex, ScrollHandle } from "gpui-base";
 // one are redrawn (ANIM is set while one is on screen, and a 500 ms timer notifies the view while it is).
 let ANIM = false;
 const breath = (from, to) => { ANIM = true; return Math.floor(Date.now() / 500) % 2 ? from : to; };
-import { spaces, panes, run, openOverlay, closeOverlay, theme, window, shared, setShared, layout, settings, nextCommand, focused, checking, exec, notify, readTextFile, home } from "herdr";
+import { spaces, panes, run, openOverlay, closeOverlay, theme, window, shared, setShared, layout, settings, nextCommand, focused, checking, exec, hc, notify, readTextFile, home } from "herdr";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -78,6 +78,11 @@ export default class Tabs extends View {
     try { this.closed = JSON.parse(localStorage.getItem("closedTabs") ?? "[]"); } catch { this.closed = []; }
     if (!Array.isArray(this.closed)) this.closed = [];
     this.snap = null; this.sessions = {};
+    // After a reboot Herdr gives each lost terminal a bare shell: the agent noted alive in it (terminal -> { kind, session },
+    // forgotten when you leave the agent while Herdr runs) is resumed in that shell, once per boot.
+    try { this.live = JSON.parse(localStorage.getItem("liveAgents") ?? "{}") ?? {}; } catch { this.live = {}; }
+    this.boot = null; this.recovered = false; this.startAt = Date.now();
+    if (!checking()) exec("sysctl", ["-n", "kern.boottime"]).then((r) => { this.boot = r.stdout.match(/sec = (\d+)/)?.[1] ?? null; }).catch(() => {});
     if (!checking()) cx.timer.every(1000, () => this.trackTabs());
     if (!checking()) cx.timer.every(500, () => { if (this.switcher && Date.now() > this.switcher.until) this.switchEnd(false); });
     // keys.json: "vnh-tabs.timeline" (cmd-shift-b) toggles the Timeline the same way as its button.
@@ -122,7 +127,11 @@ export default class Tabs extends View {
         const agent = lead.program?.agent ? `${lead.program.key ?? ""} ${lead.program.name ?? ""}`.toLowerCase() : "";
         const kind = /claude/.test(agent) ? "claude" : /agy|antigravity/.test(agent) ? "agy" : /codex/.test(agent) ? "codex" : null;
         next.set(c.id, { space: sp.id, name: label(c, lead), folder: lead.cwd ?? null, kind, terminal: lead.terminal });
-        if (kind) this.readSession(lead.terminal);
+        if (kind) {
+          this.readSession(lead.terminal);
+          const id = this.sessions[lead.terminal]?.id;
+          if (id) this.live[lead.terminal] = { kind, session: id };
+        } else if (this.recovered) delete this.live[lead.terminal];
       }
     }
     if (this.snap) {
@@ -135,6 +144,27 @@ export default class Tabs extends View {
       }
     }
     this.snap = next;
+    if (!this.recovered && this.boot && next.size && Date.now() - this.startAt > 10000) { this.recovered = true; this.recover([...next.values()]); }
+    else if (this.recovered) {
+      const open = new Set([...next.values()].map((i) => i.terminal));
+      for (const t of Object.keys(this.live)) if (!open.has(t)) delete this.live[t];
+    }
+    const kept = JSON.stringify(this.live);
+    if (kept !== this.keptLive) { this.keptLive = kept; try { localStorage.setItem("liveAgents", kept); } catch {} }
+  }
+
+  async recover(tabs) {
+    let done = null;
+    try { done = localStorage.getItem("resumedBoot"); localStorage.setItem("resumedBoot", this.boot); } catch { return; }   // no memory: never twice
+    if (done === this.boot) return;
+    const CMD = { claude: "claude --resume", agy: "agy --conversation", codex: "codex resume" };
+    const lost = tabs.filter((i) => !i.kind).map((i) => ({ terminal: i.terminal, ...this.live[i.terminal] })).filter((i) => CMD[i.kind] && /^[\w-]+$/.test(i.session ?? ""));
+    if (!lost.length) return;
+    notify({ title: `Resuming ${lost.length} agent ${lost.length === 1 ? "tab" : "tabs"} after the restart`, level: "info", timeout: 4000 });
+    for (const i of lost) {
+      await hc(["send", i.terminal, `${CMD[i.kind]} ${i.session}`]).catch(() => {});
+      await exec("sleep", ["1.5"]).catch(() => {});   // not all of them starting at once
+    }
   }
 
   async readSession(terminal) {
