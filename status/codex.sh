@@ -21,6 +21,23 @@ JQ="${HERDR_APP_HOME:-$HOME/.config/herdr-app}/status/bin/jq"
 [ -x "$JQ" ] || JQ=$(command -v jq 2>/dev/null) || exit 0
 jq() { "$JQ" "$@"; }
 CODEX_HOME="${CODEX_HOME:-$HOME/.codex}"
+# Codex runs hooks inside its shared app-server daemon, which keeps the HC_TERMINAL_ID of the terminal that started it,
+# so every session would write to that one terminal. Find the real one: the codex TUI whose cwd is the payload's cwd
+# (its env has the right HC_TERMINAL_ID). Several matches: keep ours if it is one of them, else do nothing.
+cwd=$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)
+if [ -n "$cwd" ]; then
+  found=""
+  for pid in $(pgrep -f 'bin/codex( |$)' 2>/dev/null); do
+    [ "$(lsof -a -d cwd -p "$pid" -Fn 2>/dev/null | sed -n 's/^n//p')" = "$cwd" ] || continue
+    t=$(ps eww -o command= -p "$pid" 2>/dev/null | tr ' ' '\n' | sed -n 's/^HC_TERMINAL_ID=//p' | head -n 1)
+    [ -n "$t" ] && found="$found $t"
+  done
+  set -- $(printf '%s\n' $found | sort -u)
+  if [ $# -eq 1 ]; then HC_TERMINAL_ID=$1
+  elif [ $# -gt 1 ]; then case " $found " in *" $HC_TERMINAL_ID "*) ;; *) exit 0 ;; esac
+  fi
+  export HC_TERMINAL_ID
+fi
 # SubagentStart / SubagentStop: only the terminal's list of running subagents changes (in its status file, which the Agents
 # list reads); the other fields are left as they are. The list is cleared again by the next prompt, the session start and Stop.
 ev=$(printf '%s' "$input" | jq -r '.hook_event_name // empty' 2>/dev/null)
