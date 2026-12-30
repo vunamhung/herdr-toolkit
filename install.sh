@@ -8,7 +8,7 @@
 #                            colorScheme to terminal, so Claude, agy and Codex share one palette
 #   ./install.sh --gestures  also build gestures/HerdrPad.m and PadActions.m and run them as LaunchAgents
 #                            (HerdrPad, only in Herdr: pinch = git pull / push, sideways two-finger scroll = tab switcher;
-#                            PadActions: four-finger swipes / tap = cmd-W, cmd-T, cmd-shift-T; edge slides = volume, brightness)
+#                            PadActions: four-finger swipes / tap = cmd-W, cmd-T, cmd-shift-T)
 # Options can be combined: ./install.sh --layout --gestures --orca
 set -euo pipefail
 
@@ -146,14 +146,14 @@ if want --gestures; then
   sed -e "s#HOME_DIR#$HOME#g" -e "s#HERDR_APP_BIN#$HERDR_BIN#g" "$ROOT/gestures/dev.vnh.herdr-pad.plist" > "$PL"
   launchctl bootstrap "gui/$(id -u)" "$PL"
 
-  # Trackpad actions in every app (gestures/PadActions.m): four fingers swiping down = cmd-W, up = cmd-T, tapping = cmd-shift-T;
-  # one finger sliding along the right edge = volume, along the top edge = brightness. It reads the raw touches (private
+  # Trackpad actions in every app (gestures/PadActions.m): four fingers swiping down = cmd-W, up = cmd-T, tapping = cmd-shift-T.
+  # It reads the raw touches (private
   # MultitouchSupport framework). Same ad hoc signed app, same one-time Accessibility grant (again after a rebuild). Turn macOS's
   # own four-finger vertical swipe off (Trackpad > More Gestures > Mission Control / App Expose), or it fires too.
   PADAPP="$HOME/Applications/PadActions.app"
   mkdir -p "$PADAPP/Contents/MacOS"
   clang -O2 -fobjc-arc -o "$PADAPP/Contents/MacOS/pad-actions" "$ROOT/gestures/PadActions.m" -F/System/Library/PrivateFrameworks \
-    -framework MultitouchSupport -framework DisplayServices -framework Cocoa -framework AudioToolbox -framework CoreAudio -framework ApplicationServices
+    -framework MultitouchSupport -framework Cocoa -framework ApplicationServices
   cp "$ROOT/gestures/Info-pad-actions.plist" "$PADAPP/Contents/Info.plist"
   codesign -f -s "$SIGN" --identifier dev.vnh.pad-actions "$PADAPP"
   PF="$HOME/Library/LaunchAgents/dev.vnh.pad-actions.plist"

@@ -7,21 +7,11 @@
 //   Esc in Antigravity             -> closes the Overview popup (⌥⌘O) or right Side Panel (⇧⌘B) when open; untouched otherwise
 //   ⌥Z in Antigravity              -> ⌘J (toggle integrated terminal)
 //   ⌘↩ in Antigravity              -> toggles sidebar Group By between Project and Status
-//   one finger sliding up / down along the right edge -> volume up / down
-//   one finger sliding right / left along the top edge -> screen brightness up / down
-// While a finger slides along an edge the pointer is held still (and freed the moment the finger leaves the edge or lifts).
-// The keys go to whichever app is in front; the volume of the default output (CoreAudio) and the brightness of the main display
-// (the private DisplayServices framework) follow the finger continuously, a slide of PAD_SLIDE of the pad's length being the whole range.
 // Needs Accessibility (to post keys): macOS asks once, and again after a rebuild. Turn macOS's own four-finger vertical swipe off
 // (System Settings > Trackpad > More Gestures > Mission Control / App Exposé), or it fires too.
 // Environment (the LaunchAgent plist sets them, so a change needs no rebuild): PAD_DY how far a four-finger swipe must go, as a
-// fraction of the pad (0.18); PAD_SWAP=1 swaps ⌘W and ⌘T; PAD_EDGE how wide the edge is (0.12); PAD_SLIDE how far a finger slides for
-// the whole range of volume / brightness (0.8); PAD_TAP the longest a four-finger tap lasts, in seconds (0.3); PAD_LOG a log file.
-// `PadActions --test volume 0.4` / `--test brightness 0.7` set that level (0 to 1) and exit; with no number, print the level;
-// `--test lock` holds the pointer for 3 s.
+// fraction of the pad (0.18); PAD_SWAP=1 swaps ⌘W and ⌘T; PAD_TAP the longest a four-finger tap lasts, in seconds (0.3); PAD_LOG a log file.
 #import <Cocoa/Cocoa.h>
-#include <AudioToolbox/AudioServices.h>
-#include <CoreAudio/CoreAudio.h>
 #include <math.h>
 #include <os/lock.h>
 #include <stdarg.h>
@@ -40,11 +30,9 @@ typedef int (*MTContactCallback)(MTDeviceRef, MTTouch *, int, double, int);
 extern CFMutableArrayRef MTDeviceCreateList(void);
 extern void MTRegisterContactFrameCallback(MTDeviceRef, MTContactCallback);
 extern void MTDeviceStart(MTDeviceRef, int);
-extern int DisplayServicesGetBrightness(CGDirectDisplayID, float *);
-extern int DisplayServicesSetBrightness(CGDirectDisplayID, float);
 
 static const char *logPath;
-static double needDY = 0.18, edge = 0.12, slide = 0.8, tapMax = 0.3;
+static double needDY = 0.18, tapMax = 0.3;
 static int swap = 0;
 
 static os_unfair_lock logMu = OS_UNFAIR_LOCK_INIT;
@@ -95,59 +83,6 @@ static BOOL herdrNewTab(void) {
     NSError *err = nil; if ([t launchAndReturnError:&err]) [t waitUntilExit];
   });
   return YES;
-}
-
-// The volume of the default output device, 0 to 1 (and unmuted when it is raised); -1 when there is none.
-static AudioObjectID outDevice(void) {
-  AudioObjectID dev = 0; UInt32 size = sizeof dev;
-  AudioObjectPropertyAddress a = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-  return AudioObjectGetPropertyData(kAudioObjectSystemObject, &a, 0, NULL, &size, &dev) == noErr ? dev : 0;
-}
-static double getVolume(void) {
-  AudioObjectID dev = outDevice(); Float32 v = 0; UInt32 size = sizeof v;
-  AudioObjectPropertyAddress a = { kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
-  return dev && AudioObjectGetPropertyData(dev, &a, 0, NULL, &size, &v) == noErr ? v : -1;
-}
-static void setVolume(double v) {
-  AudioObjectID dev = outDevice(); if (!dev) return;
-  Float32 f = v < 0 ? 0 : v > 1 ? 1 : v;
-  AudioObjectPropertyAddress a = { kAudioHardwareServiceDeviceProperty_VirtualMainVolume, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
-  AudioObjectSetPropertyData(dev, &a, 0, NULL, sizeof f, &f);
-  if (f > 0) { UInt32 off = 0; AudioObjectPropertyAddress m = { kAudioDevicePropertyMute, kAudioDevicePropertyScopeOutput, kAudioObjectPropertyElementMain };
-    if (AudioObjectHasProperty(dev, &m)) AudioObjectSetPropertyData(dev, &m, 0, NULL, sizeof off, &off); }
-}
-static double getBrightness(void) { float b = -1; return DisplayServicesGetBrightness(CGMainDisplayID(), &b) == 0 ? b : -1; }
-static void setBrightness(double v) { DisplayServicesSetBrightness(CGMainDisplayID(), v < 0 ? 0 : v > 1 ? 1 : (float)v); }
-
-// The pointer held still while a finger slides along an edge. Freed when the slide ends, by a watchdog if the frames stop (a lost
-// lift must never leave it stuck), and when this process ends.
-static _Atomic int cursorLocked = 0;
-static os_unfair_lock cursorMu = OS_UNFAIR_LOCK_INIT;
-static CGPoint lockPt;
-static CFMachPortRef moveTap;
-static _Atomic double lastEdgeFrame = 0;
-// Held by an event tap: while locked, every pointer movement is dropped and the pointer is put back where it was.
-// (CGAssociateMouseAndMouseCursorPosition did nothing for a background agent.)
-static CGEventRef onMove(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *info) {
-  if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) { CGEventTapEnable(moveTap, true); return event; }
-  if (atomic_load_explicit(&cursorLocked, memory_order_acquire)) {
-    CGPoint pt;
-    os_unfair_lock_lock(&cursorMu); pt = lockPt; os_unfair_lock_unlock(&cursorMu);
-    CGWarpMouseCursorPosition(pt);
-    return NULL;
-  }
-  return event;
-}
-static void installMoveTap(void) {
-  CGEventMask moves = CGEventMaskBit(kCGEventMouseMoved) | CGEventMaskBit(kCGEventLeftMouseDragged) | CGEventMaskBit(kCGEventRightMouseDragged) | CGEventMaskBit(kCGEventOtherMouseDragged);
-  moveTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, moves, onMove, NULL);
-  if (moveTap) {
-    CFRunLoopSourceRef src = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, moveTap, 0);
-    CFRunLoopAddSource(CFRunLoopGetMain(), src, kCFRunLoopCommonModes);
-    CFRelease(src);
-    CGEventTapEnable(moveTap, true);
-  }
-  else logf_("pointer tap refused (no Accessibility): the pointer cannot be held");
 }
 // ⌘ ` (the key under Esc; and ⌘ Esc while Herdr or Antigravity is in front): Herdr, then Antigravity, then Herdr again, and so on. From any other app it goes to Herdr first; in Herdr, to
 // Antigravity; in Antigravity, to Herdr. The key is taken (the system's own "next window" for it is not run). Open or hidden, the app
@@ -437,21 +372,10 @@ static void installKeyTap(void) {
   }
   else logf_("key tap refused (no Accessibility): cmd+` is not taken");
 }
-static void lockCursor(int on) {
-  if (on == atomic_load_explicit(&cursorLocked, memory_order_relaxed)) return;
-  os_unfair_lock_lock(&cursorMu);
-  if (on) { CGEventRef e = CGEventCreate(NULL); lockPt = CGEventGetLocation(e); CFRelease(e); }
-  atomic_store_explicit(&cursorLocked, on, memory_order_release);
-  os_unfair_lock_unlock(&cursorMu);
-  logf_("pointer %s", on ? "held" : "freed");
-}
-static void freeCursor(int sig) { atomic_store_explicit(&cursorLocked, 0, memory_order_relaxed); if (sig) _exit(0); }
 
 // The state of the touch on the pad (one state for all pads).
 static int prev = 0, active = 0, fired = 0, blocked = 0;     // four fingers: down / its action done / a fifth finger came
 static double startX, startY, startT, lastFire = 0, peak = 0;
-static int edgeMode = 0;                                       // one finger: 0 none, 1 right edge (volume), 2 top edge (brightness)
-static double edgeRef = 0, edgeLevel = 0, edgeSet = 0, edgeFrom = 0;      // where the finger was, the level it holds, the level last set
 // TipTap left (2 fingers fix): 2 fingers resting (anchors), 3rd finger taps to their left and lifts while both anchors stay down.
 static int ttState = 0, ttA0 = -1, ttA1 = -1, ttTapId = -1;    // 0 idle, 1 two anchors down, 2 3rd finger tapping left, 3 confirming anchors stayed
 static double ttAnchorDownT = 0, ttTapStartT = 0, ttPreHold = 0, ttLiftT = 0, ttTapDur = 0, lastTipTap = 0;
@@ -477,30 +401,6 @@ static int onFrame(MTDeviceRef dev, MTTouch *t, int n, double ts, int frame) {
     cnt++; sx += px; sy += py;
   }
   int was = prev; prev = cnt;
-
-  // ---- one finger along an edge
-  if (cnt == 1) {
-    double x = sx, y = sy;
-    if (was == 0) {
-      edgeMode = x >= 1 - edge ? 1 : (y >= 1 - edge ? 2 : 0);
-      if (edgeMode) {
-        logf_("touch on edge: x %.2f y %.2f -> %s", x, y, edgeMode == 1 ? "volume" : "brightness");
-        edgeRef = edgeFrom = edgeMode == 1 ? y : x;
-        edgeLevel = edgeSet = edgeMode == 1 ? getVolume() : getBrightness();
-        if (edgeLevel < 0) edgeMode = 0;
-      }
-    } else if (edgeMode) {
-      if ((edgeMode == 1 && x < 1 - edge - 0.1) || (edgeMode == 2 && y < 1 - edge - 0.1)) { edgeMode = 0; lockCursor(0); }   // left the edge: a pointer again
-      else {
-        double pos = edgeMode == 1 ? y : x;
-        atomic_store_explicit(&lastEdgeFrame, CFAbsoluteTimeGetCurrent(), memory_order_relaxed);
-        if (fabs(pos - edgeFrom) >= 0.015) lockCursor(1);                  // it slides: hold the pointer
-        edgeLevel += (pos - edgeRef) / slide; edgeRef = pos;               // the pad's y grows upward, x to the right
-        if (edgeLevel < 0) edgeLevel = 0; if (edgeLevel > 1) edgeLevel = 1;
-        if (fabs(edgeLevel - edgeSet) >= 0.01) { edgeSet = edgeLevel; if (edgeMode == 1) setVolume(edgeLevel); else setBrightness(edgeLevel); }
-      }
-    }
-  } else { edgeMode = 0; lockCursor(0); }
 
   // ---- tiptap left with 2 fingers fix (reopen closed tab: ⌘⇧T)
   if (cnt == 2) {
@@ -568,23 +468,6 @@ static int onFrame(MTDeviceRef dev, MTTouch *t, int n, double ts, int frame) {
 
 int main(int argc, char **argv) {
   @autoreleasepool {
-    if (argc == 3 && !strcmp(argv[1], "--test") && !strcmp(argv[2], "lock")) {      // holds the pointer for 2 s, then frees it
-      installMoveTap(); lockCursor(1);
-      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 3, false);         // 3 s with the tap on: move the pointer, it stays
-      lockCursor(0); return 0;
-    }
-    if (argc >= 3 && !strcmp(argv[1], "--test")) {
-      int vol = !strcmp(argv[2], "volume");
-      if (argc == 4) { if (vol) setVolume(atof(argv[3])); else setBrightness(atof(argv[3])); }
-      printf("%s %.3f\n", argv[2], vol ? getVolume() : getBrightness());
-      return 0;
-    }
-    installMoveTap();
-    signal(SIGTERM, freeCursor); signal(SIGINT, freeCursor); signal(SIGHUP, freeCursor); atexit_b(^{ freeCursor(0); });
-    CFRunLoopTimerRef dog = CFRunLoopTimerCreateWithHandler(NULL, CFAbsoluteTimeGetCurrent() + 0.25, 0.25, 0, 0, ^(CFRunLoopTimerRef tm) {
-      if (atomic_load_explicit(&cursorLocked, memory_order_relaxed) && CFAbsoluteTimeGetCurrent() - atomic_load_explicit(&lastEdgeFrame, memory_order_relaxed) > 0.4) lockCursor(0);
-    });
-    CFRunLoopAddTimer(CFRunLoopGetMain(), dog, kCFRunLoopCommonModes);
     logPath = getenv("PAD_LOG");
     if (getenv("PAD_SWITCH") && getenv("PAD_SWITCH")[0] == '0') switchOn = 0;
     if (getenv("PAD_SWITCH_A")) swA = @(getenv("PAD_SWITCH_A"));
@@ -593,8 +476,6 @@ int main(int argc, char **argv) {
     NSRunningApplication *agy = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.google.antigravity"].firstObject;
     if (agy) warmAgyAX(agy.processIdentifier);
     if (getenv("PAD_DY")) needDY = atof(getenv("PAD_DY"));
-    if (getenv("PAD_EDGE")) edge = atof(getenv("PAD_EDGE"));
-    if (getenv("PAD_SLIDE")) slide = atof(getenv("PAD_SLIDE"));
     if (getenv("PAD_TAP")) tapMax = atof(getenv("PAD_TAP"));
     if (getenv("PAD_HERDR_NEWTAB")) newTabArgv = @(getenv("PAD_HERDR_NEWTAB"));
     swap = getenv("PAD_SWAP") && getenv("PAD_SWAP")[0] == '1';
@@ -605,8 +486,8 @@ int main(int argc, char **argv) {
     CFMutableArrayRef list = MTDeviceCreateList();
     CFIndex n = list ? CFArrayGetCount(list) : 0;
     for (CFIndex i = 0; i < n; i++) { MTDeviceRef d = (MTDeviceRef)CFArrayGetValueAtIndex(list, i); MTRegisterContactFrameCallback(d, onFrame); MTDeviceStart(d, 0); }
-    logf_("multitouch devices: %ld; four fingers: swipe down cmd+%c, up cmd+%c (%.2f of the pad), tap cmd+r; tiptap left (2-finger fix): cmd+shift+t; edges (%.2f wide, a slide of %.2f is the whole range): right volume, top brightness",
-      (long)n, swap ? 't' : 'w', swap ? 'w' : 't', needDY, edge, slide);
+    logf_("multitouch devices: %ld; four fingers: swipe down cmd+%c, up cmd+%c (%.2f of the pad), tap cmd+r; tiptap left (2-finger fix): cmd+shift+t",
+      (long)n, swap ? 't' : 'w', swap ? 'w' : 't', needDY);
     if (n == 0) logf_("no multitouch devices; keeping keyboard shortcuts active");
     CFRunLoopRun();
   }
